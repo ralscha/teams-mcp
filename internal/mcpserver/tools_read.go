@@ -5,6 +5,7 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -94,6 +95,7 @@ type TeamSummary struct {
 
 // ListJoinedTeamsOutput is the output of teams_list_joined_teams.
 type ListJoinedTeamsOutput struct {
+	Table    string        `json:"table" jsonschema:"compact Markdown table of team names and IDs"`
 	Teams    []TeamSummary `json:"teams" jsonschema:"teams in this page that the target user directly belongs to"`
 	NextLink string        `json:"next_link,omitempty" jsonschema:"opaque URL to pass to the next call"`
 }
@@ -110,12 +112,16 @@ func listJoinedTeams(client *graph.Client) mcp.ToolHandlerFor[ListJoinedTeamsInp
 			return nil, ListJoinedTeamsOutput{}, fmt.Errorf("list joined teams: %w", err)
 		}
 		out := ListJoinedTeamsOutput{Teams: make([]TeamSummary, len(page.Value)), NextLink: page.NextLink}
+		rows := []string{"| Name | ID |", "| --- | --- |"}
+		cell := func(v string) string { return strings.ReplaceAll(strings.Join(strings.Fields(v), " "), "|", "\\|") }
 		for i, team := range page.Value {
+			rows = append(rows, fmt.Sprintf("| %s | %s |", cell(team.DisplayName), cell(team.ID)))
 			out.Teams[i] = TeamSummary{
 				ID: team.ID, DisplayName: team.DisplayName, Description: team.Description,
 				IsArchived: team.IsArchived, TenantID: team.TenantID,
 			}
 		}
+		out.Table = strings.Join(rows, "\n")
 		return nil, out, nil
 	}
 }
@@ -406,6 +412,7 @@ type MentionSummary struct {
 
 // MessageSummary is a flattened Teams chat message.
 type MessageSummary struct {
+	MarkdownLink         string                  `json:"markdown_link,omitempty" jsonschema:"a ready-to-paste Teams message link"`
 	ID                   string                  `json:"id" jsonschema:"the message id"`
 	ReplyToID            string                  `json:"reply_to_id,omitempty" jsonschema:"the root message id when this is a reply"`
 	SenderID             string                  `json:"sender_id,omitempty" jsonschema:"the sender's user, application, or device id"`
@@ -573,13 +580,24 @@ type GetChannelMessageInput struct {
 	MessageID string `json:"message_id" jsonschema:"the channel message id"`
 }
 
+func lookupSummary(message graph.ChatMessage, conversation string, query url.Values) MessageSummary {
+	out := messageToSummary(message)
+	u, err := url.Parse(message.WebURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		u, _ = url.Parse("https://teams.microsoft.com/l/message/" + url.PathEscape(conversation) + "/" + url.PathEscape(message.ID))
+		u.RawQuery = query.Encode()
+	}
+	out.MarkdownLink = "[Open Teams message](<" + u.String() + ">)"
+	return out
+}
+
 func getChannelMessage(client *graph.Client) mcp.ToolHandlerFor[GetChannelMessageInput, MessageSummary] {
 	return func(ctx context.Context, _ *mcp.CallToolRequest, in GetChannelMessageInput) (*mcp.CallToolResult, MessageSummary, error) {
 		message, err := client.GetChannelMessage(ctx, in.TeamID, in.ChannelID, in.MessageID)
 		if err != nil {
 			return nil, MessageSummary{}, fmt.Errorf("get channel message %s: %w", in.MessageID, err)
 		}
-		return nil, messageToSummary(*message), nil
+		return nil, lookupSummary(*message, in.ChannelID, url.Values{"groupId": {in.TeamID}, "parentMessageId": {in.MessageID}}), nil
 	}
 }
 
@@ -597,7 +615,7 @@ func getChannelMessageReply(client *graph.Client) mcp.ToolHandlerFor[GetChannelM
 		if err != nil {
 			return nil, MessageSummary{}, fmt.Errorf("get channel reply %s: %w", in.ReplyID, err)
 		}
-		return nil, messageToSummary(*message), nil
+		return nil, lookupSummary(*message, in.ChannelID, url.Values{"groupId": {in.TeamID}, "parentMessageId": {in.MessageID}}), nil
 	}
 }
 
@@ -613,7 +631,7 @@ func getChatMessage(client *graph.Client) mcp.ToolHandlerFor[GetChatMessageInput
 		if err != nil {
 			return nil, MessageSummary{}, fmt.Errorf("get chat message %s: %w", in.MessageID, err)
 		}
-		return nil, messageToSummary(*message), nil
+		return nil, lookupSummary(*message, in.ChatID, url.Values{"context": {`{"contextType":"chat"}`}}), nil
 	}
 }
 
