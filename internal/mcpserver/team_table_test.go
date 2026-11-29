@@ -1,18 +1,21 @@
 package mcpserver
 
 import (
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"teams-mcp/internal/graph"
 	"testing"
+
+	"teams-mcp/internal/graph"
 )
 
 func TestCompactTeamsAndMessageLinks(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"value":[{"id":"id-7","displayName":"Ops | QA"}]}`)
+		if _, err := io.WriteString(w, `{"value":[{"id":"id-7","displayName":"Ops | QA"}]}`); err != nil {
+			t.Errorf("write teams response: %v", err)
+		}
 	}))
 	defer s.Close()
 	client, err := graph.NewClient(s.URL+"/v1.0/", "", s.Client())
